@@ -11,7 +11,7 @@ Package versions can be specified in multiple ways:
 - `=` — require exact
 - `%` — inherited from dependant
 
-Additionally, wildcards exist as `*` and evalute to the highest version available.
+Additionally, wildcards exist as `*` and evaluate to the highest version available.
 
 ### Version Request Examples
 
@@ -122,3 +122,24 @@ The end goal is to resolve a list of mods that are most likely to work best, tog
 However, as soon as we start adding other packages to a mod profile, we won't have a mod profile that has been tested to work like the modpack alone is. While the minimum of `>=` would be closer to the `=` required exact version, the minimum value of `>=` has not been tested to work well with the modpack.
 
 Therefore there is little reason to do something other than resolve the highest version of a `>=` requested version range.
+
+## Implementing Algorithm
+
+We need to implement logic that comes to the following end result (Annotated better to make it clearer where the logic comes from):
+
+```ini
+[Added]
+Author-ModPackBeta@* # >=2.0.0 -> 2.0.0 (Author-Foo-1.1.0, Author-Bar-4.0.0)
+Author-ModPackAlpha@=* # =2.0.0 (Author-Foo-2.0.0, Author-Bar-3.0.0)
+[Dependencies]
+Author-Foo@% # =2.0.0
+# % as >= (1.1.0) from Author-ModPackBeta@>=2.0.0 dependency Author-Foo-1.1.0
+# % as = (2.0.0) from Author-ModPackAlpha@=2.0.0 dependency Author-Foo-2.0.0
+Author-Bar@% # >=4.0.0 -> 4.0.0
+# % as >= (4.0.0) from Author-ModPackBeta@>=2.0.0 dependency Author-Bar-4.0.0
+# % as = (3.0.0) from Author-ModPackAlpha@=2.0.0 dependency Author-Bar-3.0.0
+```
+
+When using the `%` inherit type, we inherit the only the requested version from Thunderstore dependencies, while the request type is inherited from us. Therefore we allow explicitly inheriting type and version separately with e.g. `=%` to specify type and inherit version.
+
+But the version request type could be inherited from us or Thunderstore. Maybe use `&` to mark inherit type from platform, e.g. `&%` always inherits `>=` from Thunderstore, and version from us.

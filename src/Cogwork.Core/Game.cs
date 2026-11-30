@@ -245,11 +245,6 @@ public sealed class Game
             Platforms = new() { Steam = new() { Id = 3241660 } },
         };
 
-    // public static Game Test { get; } =
-    //     new("Test", "test", BepInExModInstallRules.Default, new TestPackageSource())
-    //     {
-    //         Platforms = new(),
-    //     };
     public static Game Ror2 { get; } =
         new("Risk of Rain 2", "riskofrain2", BepInExInstallers.Default)
         {

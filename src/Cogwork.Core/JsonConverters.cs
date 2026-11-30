@@ -60,7 +60,7 @@ public class PackageVersionNumberConverter : JsonConverter<PackageVersionNumber>
     )
     {
         var version = reader.GetString();
-        return new PackageVersionNumber(version ?? "0.0.0");
+        return PackageVersionNumber.Parse(version ?? "0.0.0");
     }
 
     public override void Write(

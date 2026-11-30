@@ -2,6 +2,7 @@
 using System.IO.Compression;
 using System.Text;
 using Cogwork.Core.Extensions;
+using Cogwork.Core.Sources;
 
 namespace Cogwork.Core;
 
@@ -10,52 +11,50 @@ internal class TestPackageSource : PackageSource
     public string PackageIndexBaseDirectory =>
         field ??= CogworkPaths.GetCacheIndexSubDirectory(Game.Slug, "test");
 
-    public string PackageIndexCacheLocation =>
-        field ??= Path.Combine(
-            CogworkPaths.GetCacheIndexSubDirectory(Game.Slug),
-            $"test-index-cache.json"
-        );
-
     public string PackageInstallSubDirectory { get; } = "test";
 
-    public Uri Uri => field ??= new($"test:0");
-    public string Id => field ??= Uri.ToString();
-    public Game Game => Game.Test;
+    public static Game Game => Game.Test;
 
-    public bool IsIncompleteIndexCache() =>
-        Directory
-            .EnumerateFiles(PackageIndexBaseDirectory)
-            .Any(x => x.EndsWith(".todo", StringComparison.Ordinal));
+    public override PackageSourceId Uri { get; } = new("test", "test");
 
-    public string PackageIndexLocation(int index) =>
-        Path.Combine(PackageIndexBaseDirectory, $"{index}.json.zip");
+    public override string Id => field ??= Uri.ToString();
 
-    public async Task<bool> FetchIndexToCacheAsync(ProgressContext progress = default)
+    bool _isImported;
+
+    public string PackageIndexLocation =>
+        field ??= CogworkPaths.CombineAndCreate(
+            PackageIndexBaseDirectory,
+            "index",
+            $"index.json.zip"
+        );
+
+    public async Task<bool> FetchIndexToCacheAsync(
+        ProgressContext progress = default,
+        CancellationToken cancellationToken = default
+    )
     {
         Cog.Information("[Test] Fetching: " + Uri);
 
         var totalBytes = 1024 * 1024;
-        await SimulateDownloadAsync(totalBytes, progress);
+        await SimulateDownloadAsync(totalBytes, progress, cancellationToken);
 
         using var fileStream = new FileStream(
-            PackageIndexLocation(0),
+            PackageIndexLocation,
             FileMode.Create,
             FileAccess.Write,
             FileShare.None
         );
 
+        // This is broken, doesn't write file but empty directory?
         using GZipStream gZip = new(fileStream, CompressionMode.Compress);
         using var memoryStream = new MemoryStream(Encoding.UTF8.GetBytes(jsonTestData));
-        await memoryStream.CopyToAsync(gZip);
+        await memoryStream.CopyToAsync(gZip, cancellationToken);
 
         Cog.Information("[Test] Fetched successfully.");
         return true;
     }
 
-    public bool IsPackageDownloaded(PackageVersionReference packageVersion) =>
-        IsPackageDownloaded(packageVersion, out _, out _, out _);
-
-    public bool IsPackageDownloaded(
+    public override bool IsPackageDownloaded(
         PackageVersionReference packageVersion,
         out string zipFileLocation,
         out string directoryPath,
@@ -76,7 +75,7 @@ internal class TestPackageSource : PackageSource
         return dirExists || zipExists;
     }
 
-    public async Task<bool> DownloadPackageAsync(
+    public override async Task<bool> DownloadPackageAsync(
         PackageVersion packageVersion,
         ProgressContext progress = default,
         CancellationToken cancellationToken = default
@@ -139,7 +138,7 @@ internal class TestPackageSource : PackageSource
         }
     }
 
-    public async Task<string?> ExtractAsync(
+    public override async Task<string?> ExtractAsync(
         PackageVersionReference packageVersion,
         CancellationToken cancellationToken = default
     )
@@ -177,6 +176,57 @@ internal class TestPackageSource : PackageSource
 
         File.Delete(zipPath);
         return directoryPath;
+    }
+
+    public override async Task<bool> FetchPackageIndexAsync(
+        bool maybeRefetch,
+        Func<PackageSource, ProgressContext>? progressFactory,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (_isImported)
+            return true;
+
+        await FetchIndexToCacheAsync(progressFactory?.Invoke(this) ?? default, cancellationToken);
+        var packages = await ParsePackageIndexAsync(PackageIndexBaseDirectory);
+        if (packages is null)
+        {
+            Cog.Error("Package index parsing failed");
+            return false;
+        }
+        Packages = packages;
+        _isImported = true;
+        return true;
+    }
+
+    public override Task<string> GetReadmeAsync(
+        PackageVersionReference packageVersion,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.FromResult("readme text here");
+    }
+
+    public override Task<string?> GetChangelogAsync(
+        PackageVersionReference packageVersion,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.FromResult<string?>("changelog text here");
+    }
+
+    public override bool TryGetIcon(PackageVersionReference packageVersion, out string iconPath)
+    {
+        iconPath = null!;
+        return true;
+    }
+
+    public override Task<string?> GetIconAsync(
+        PackageVersionReference packageVersion,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.FromResult<string?>(null);
     }
 
     static readonly string jsonTestData = """

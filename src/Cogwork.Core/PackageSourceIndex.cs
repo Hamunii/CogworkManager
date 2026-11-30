@@ -52,7 +52,13 @@ public sealed class PackageSourceIndex
 
     ModList modList = null!;
 
-    public PackageSourceIndex() => AddDefaultLocalPackageSourceIfNotAlreadyAdded();
+    public PackageSourceIndex(bool defaults = true)
+    {
+        if (!defaults)
+            return;
+
+        AddDefaultLocalPackageSourceIfNotAlreadyAdded();
+    }
 
     public PackageSourceIndex(params IEnumerable<UserSource> userSources)
     {
@@ -62,6 +68,22 @@ public sealed class PackageSourceIndex
         }
 
         AddDefaultLocalPackageSourceIfNotAlreadyAdded();
+    }
+
+    public static PackageSourceIndex CreateForTest(PackageSource packageSource)
+    {
+        var self = new PackageSourceIndex(defaults: false);
+        s_SourceCache.Add(packageSource.Uri, packageSource);
+
+        self.PackageSources.Add(
+            new(
+                packageSource,
+                SourceDominanceEntry.Always,
+                SourceDominanceStrategy.ByPriority,
+                Visible: true
+            )
+        );
+        return self;
     }
 
     private void AddDefaultLocalPackageSourceIfNotAlreadyAdded() =>
@@ -306,9 +328,9 @@ public sealed class PackageSourceIndex
 
                 source = GetOrCreateSource(uri, () => LocalPackageSource.Instance);
                 return true;
-            // case "test":
-            //     source = new(new TestPackageSource());
-            //     return true;
+            case "test":
+                source = GetOrCreateSource(uri, () => new TestPackageSource(uri.GameSlug));
+                return true;
             case "thunderstore.io":
             case "thunderstore.dev":
                 if (!uri.TryGetGame(out var game))

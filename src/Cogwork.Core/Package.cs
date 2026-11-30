@@ -38,8 +38,6 @@ public readonly record struct VersionRange
 
         if ((rangeKind & Kind.MaxExclusive) is not Kind.Default)
             MaxVersion = MaxVersion.GetClosestLesserVersion();
-
-        Cog.Warning($"New VersionRange: {this}");
     }
 
     public readonly bool IsInRange(PackageVersionNumber versionNumber) =>
@@ -145,102 +143,6 @@ public readonly record struct VersionRange
         }
 
         return sb.ToString();
-    }
-}
-
-public readonly record struct WildcardVersion
-{
-    public readonly record struct NumberOrWildcard(long? Number)
-    {
-        public static NumberOrWildcard Wildcard() => new();
-
-        [MemberNotNullWhen(false, nameof(Number))]
-        public bool IsWildcard() => Number is null;
-
-        public Range Expand() => Number is { } value ? new(value) : Range.Full();
-    }
-
-    public readonly record struct Range(long Min, long Max)
-    {
-        public Range(long value)
-            : this(value, value) { }
-
-        public static Range Full() => new(0, long.MaxValue);
-    }
-
-    public NumberOrWildcard Major { get; }
-    public NumberOrWildcard Minor { get; }
-    public NumberOrWildcard Patch { get; }
-
-    public WildcardVersion(NumberOrWildcard major, NumberOrWildcard minor, NumberOrWildcard patch)
-    {
-        Major = major;
-        if (major.IsWildcard())
-        {
-            Minor = NumberOrWildcard.Wildcard();
-            Patch = NumberOrWildcard.Wildcard();
-            return;
-        }
-
-        Minor = minor;
-        if (minor.IsWildcard())
-        {
-            Patch = NumberOrWildcard.Wildcard();
-            return;
-        }
-
-        Patch = patch;
-    }
-
-    public WildcardVersion(scoped ReadOnlySpan<char> version)
-    {
-        var split = version.Split('.');
-
-        if (
-            split.MoveNext()
-            && long.TryParse(version[split.Current], CultureInfo.InvariantCulture, out var major)
-        )
-            Major = new(major);
-        else
-        {
-            Major = NumberOrWildcard.Wildcard();
-            Minor = NumberOrWildcard.Wildcard();
-            Patch = NumberOrWildcard.Wildcard();
-            return;
-        }
-
-        if (
-            split.MoveNext()
-            && long.TryParse(version[split.Current], CultureInfo.InvariantCulture, out var minor)
-        )
-            Minor = new(minor);
-        else
-        {
-            Minor = NumberOrWildcard.Wildcard();
-            Patch = NumberOrWildcard.Wildcard();
-            return;
-        }
-
-        if (
-            split.MoveNext()
-            && long.TryParse(version[split.Current], CultureInfo.InvariantCulture, out var patch)
-        )
-            Patch = new(patch);
-        else
-        {
-            Patch = NumberOrWildcard.Wildcard();
-            return;
-        }
-    }
-
-    public VersionRange ToVersionRange()
-    {
-        var major = Major.Expand();
-        var minor = Minor.Expand();
-        var patch = Patch.Expand();
-        var min = new PackageVersionNumber(major.Min, minor.Min, patch.Min, null);
-        var max = new PackageVersionNumber(major.Max, minor.Max, patch.Max, null);
-        return new(min, max, VersionRange.Kind.Default);
     }
 }
 
@@ -390,11 +292,9 @@ public readonly record struct PackageVersionReference : IPackageReference<Packag
             fullName = left.ToString();
             version = existingVer;
         }
-        else
+        else if (!TrySplitPackageId(left, out fullName, out version))
         {
-            var versionDivider = left.LastIndexOf('-');
-            fullName = left[..versionDivider].ToString();
-            version = new PackageVersionNumber(left[(versionDivider + 1)..]);
+            throw new FormatException($"Version '{left}' could not be parsed");
         }
 
         if (!everythingButSource.MoveNext())
@@ -424,6 +324,51 @@ public readonly record struct PackageVersionReference : IPackageReference<Packag
     public readonly PackageVersion Resolve() => (PackageVersion)this;
 
     public readonly PackageReference Package() => (PackageReference)this;
+
+    public static bool TrySplitPackageId(
+        scoped ReadOnlySpan<char> span,
+        out string fullName,
+        out PackageVersionNumber version
+    )
+    {
+        fullName = string.Empty;
+        version = default;
+        var enumerator = span.Split('-');
+
+        // 1. Author segment (must be non-empty)
+        if (
+            !enumerator.MoveNext()
+            || enumerator.Current.Start.Value == enumerator.Current.End.Value
+        )
+            return false;
+
+        // 2. PackageName segment (or next hyphen-separated segment for legacy dashed authors)
+        if (!enumerator.MoveNext())
+            return false;
+
+        // 3. Every subsequent segment boundary is a candidate start for the SemVer string
+        while (enumerator.MoveNext())
+        {
+            int versionStart = enumerator.Current.Start.Value;
+            if (versionStart >= span.Length)
+                break;
+
+            ReadOnlySpan<char> candidateVersion = span[versionStart..];
+
+            // Fast pre-check: SemVer always begins with an ASCII digit
+            if (
+                char.IsAsciiDigit(candidateVersion[0])
+                && PackageVersionNumber.TryParse(candidateVersion, out version)
+            )
+            {
+                // Everything before the '-' preceding versionStart is FullName
+                fullName = span[..(versionStart - 1)].ToString();
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public readonly IEnumerable<PackageVersionReference> GetFromAllAvailableSources(ModList modList)
     {
@@ -699,14 +644,12 @@ public sealed partial record PackageVersion
         Name = name;
         Description = description ?? string.Empty;
         VersionString = versionString;
-        try
+
+        if (!PackageVersionNumber.TryParse(versionString, out var version))
         {
-            Version = new(versionString);
+            Cog.Error($"Version '{versionString}' failed to parse");
         }
-        catch (Exception ex)
-        {
-            Cog.Error($"{versionString} :: {ex}");
-        }
+        Version = version;
         DependencyStrings = dependencyStrings;
     }
 
@@ -926,45 +869,80 @@ public readonly record struct PackageVersionNumber
     public long Major { get; init; }
     public long Minor { get; init; }
     public long Patch { get; init; }
+    public string? PreRelease { get; init; }
 
     /// <summary>
     /// SemVer build metadata; is ignored when determining version precedence.
     /// </summary>
     public string? Metadata { get; init; }
 
-    public PackageVersionNumber(long major, long minor, long patch, string? metadata)
+    public PackageVersionNumber(
+        long major,
+        long minor,
+        long patch,
+        string? preRelease,
+        string? metadata
+    )
     {
         Major = major;
         Minor = minor;
         Patch = patch;
+        PreRelease = preRelease;
         Metadata = metadata;
     }
 
-    public PackageVersionNumber(scoped ReadOnlySpan<char> version)
+    public static PackageVersionNumber Parse(scoped ReadOnlySpan<char> version)
     {
-        var split = version.Split('.');
-        split.MoveNext();
-        Major = long.Parse(version[split.Current], CultureInfo.InvariantCulture);
-        split.MoveNext();
-        Minor = long.Parse(version[split.Current], CultureInfo.InvariantCulture);
+        if (TryParse(version, out var number))
+            return number;
 
-        split.MoveNext();
-        var lastDigitAndMetadata = version[split.Current.Start..];
+        throw new FormatException($"Version '{version}' could not be parsed.");
+    }
 
-        split = lastDigitAndMetadata.Split('+');
-        split.MoveNext();
-        Patch = long.Parse(lastDigitAndMetadata[split.Current], CultureInfo.InvariantCulture);
+    public static bool TryParse(scoped ReadOnlySpan<char> version, out PackageVersionNumber number)
+    {
+        number = default;
+        var buildSplit = version.Split('+');
 
-        if (lastDigitAndMetadata.Length == split.Current.End.Value)
-            return;
+        buildSplit.MoveNext();
+        var preReleaseSplit = version[buildSplit.Current].Split('-');
 
-        if (lastDigitAndMetadata[split.Current.End] is not '+')
+        preReleaseSplit.MoveNext();
+        var versionSplit = version[preReleaseSplit.Current].Split('.');
+        var ic = CultureInfo.InvariantCulture;
+
+        if (
+            versionSplit.MoveNext()
+            && long.TryParse(version[versionSplit.Current], ic, out var Major)
+        )
         {
-            throw new InvalidDataException($"Version '{version}' metadata doesn't start with '+'.");
+            if (
+                !versionSplit.MoveNext()
+                || !long.TryParse(version[versionSplit.Current], ic, out var Minor)
+            )
+                return false;
+            if (
+                !versionSplit.MoveNext()
+                || !long.TryParse(version[versionSplit.Current], ic, out var Patch)
+            )
+                return false;
+
+            string? PreRelease = null;
+            string? Metadata = null;
+            if (preReleaseSplit.MoveNext())
+            {
+                PreRelease = version[preReleaseSplit.Current.Start..buildSplit.Current.End]
+                    .ToString();
+            }
+            if (buildSplit.MoveNext())
+            {
+                Metadata = version[buildSplit.Current.Start..].ToString();
+            }
+            number = new(Major, Minor, Patch, PreRelease, Metadata);
+            return true;
         }
 
-        split.MoveNext();
-        Metadata = lastDigitAndMetadata[split.Current.Start..].ToString();
+        return false;
     }
 
     public readonly PackageVersionNumber WithMetadata(string metadata)

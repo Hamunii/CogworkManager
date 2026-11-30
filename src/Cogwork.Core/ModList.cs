@@ -141,6 +141,8 @@ public sealed class LazyModList
     public string HostProfileFilesDirectory =>
         field ??= Path.Combine(CogworkPaths.GetHostProfilesDirectory(Game), Id, "files");
 
+    internal bool TestObject { get; init; }
+
     ModList? _modList;
     bool _isResolvedAddedDirty;
     bool _isResolvedDependenciesDirty;
@@ -157,6 +159,9 @@ public sealed class LazyModList
         DisplayName = displayName;
         Game = game;
         AddedPackageIds = addedPackageIds ?? [];
+
+        if (TestObject)
+            return;
 
         Cog.Verbose("Resolved packages:");
 
@@ -234,6 +239,9 @@ public sealed class LazyModList
 
     public void SaveData()
     {
+        if (TestObject)
+            return;
+
         ModListData modListData = new(
             DisplayName,
             OverrideGamePath,
@@ -586,6 +594,9 @@ public sealed class ModList
 
     public void SaveLockFile()
     {
+        if (_lazy.TestObject)
+            return;
+
         ModListLockFile lockFile = new(Added, Dependencies);
 
         // Cog.Warning(
@@ -740,44 +751,33 @@ public sealed class ModList
         Dictionary<PackageReference, PackageVersionReference> map = [];
         SourceIndex.ResetPackageDominance();
 
-        // Pass 1: collect highest available package versions to map.
-        foreach (var added in Added)
+        var resolver = new DependencyResolver(SourceIndex);
+        var resolved = resolver.Resolve(
+            Added.Select(x =>
+                (
+                    x.Key.Resolve(),
+                    new VersionRequest(RequestOperator.GreaterOrEqual, x.Value.Version)
+                )
+            )
+        );
+        Cog.Information("Resolved:");
+        foreach (var str in resolved.ResolvedVersions)
         {
-            added
-                .Value.Resolve()
-                .CollectAllDependenciesToMap(map, context, SourceIndex, allowDominate: true);
+            Cog.Information($"{str.Key} => {str.Value}");
+        }
+        foreach (var str in resolved.Warnings)
+        {
+            Cog.Warning($"{str}");
+        }
+        Cog.Information("Load order:");
+        foreach (var str in resolved.LoadOrder)
+        {
+            Cog.Information($"{str}");
         }
 
-        // If any existing dependency is higher version than would be transitively from Added,
-        // we want to keep those versions.
-        foreach (var dependency in Dependencies)
-        {
-            dependency
-                .Value.Resolve()
-                .CollectAllDependenciesToMap(map, context, SourceIndex, allowDominate: false);
-        }
-
-        Dictionary<PackageReference, PackageVersionReference> allDependencies = [];
-
-        // Pass 2: use the map to collect only dependencies of packages with highest versions.
-        foreach (var added in Added)
-        {
-            added
-                .Value.Resolve()
-                .CollectAllDependenciesToDestination(
-                    map,
-                    allDependencies,
-                    SourceIndex,
-                    allowDominate: false // false here because useless to compute twice
-                );
-        }
-
-        foreach (var added in Added)
-        {
-            allDependencies.Remove(added.Key);
-        }
-
-        Dependencies = allDependencies;
+        Dependencies = resolved
+            .ResolvedVersions.Where(x => !Added.ContainsKey(x.Key))
+            .ToDictionary(pair => pair.Key, pair => (PackageVersionReference)pair.Value);
         _onResolved();
 
         _lazy.SaveData();
@@ -848,8 +848,10 @@ public sealed class ModList
         // Maybe do something about it sometime.
         // There are restrictions in place though to disallow same-id packages,
         // so we don't need to worry about it here.
-        Dictionary<string, PackageVersionReference> isInstalled =
-            installMap?.Where(x => x.Value is { }).Select(x => x.Key).ToDictionary(x => x.FullName)
+        Dictionary<string, PackageVersionReference> isInstalled = installMap
+            ?.Where(x => x.Value is { })
+            .Select(x => x.Key)
+            .ToDictionary(x => x.FullName)
             ?? [];
 
         var installRules = _lazy.Game.InstallRules;

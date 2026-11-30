@@ -1,6 +1,75 @@
+using System.Runtime.CompilerServices;
+using Cogwork.Core.Installers;
+using Cogwork.Core.Sources;
+using Xunit.Internal;
 using static Cogwork.Core.Sources.PackageSource;
 
 namespace Cogwork.Tests;
+
+static class Test
+{
+    internal static TestPackageSource CreateSource([CallerMemberName] string memberName = "")
+    {
+        var source = new TestPackageSource(memberName);
+        var game = new Game(
+            "Test",
+            memberName,
+            BepInExInstallers.Default,
+            new UserSource(
+                source,
+                SourceDominanceEntry.Always,
+                SourceDominanceStrategy.ByHighestAvailableVersion,
+                Visible: true
+            )
+        )
+        {
+            Platforms = new() { Steam = new() { Id = 0 } },
+        };
+        source.SetGame(game);
+        return source;
+    }
+
+    internal static Package AddPackage(
+        this TestPackageSource self,
+        string fullName,
+        params (string version, string[] dependencies)[] versions
+    )
+    {
+        var split = fullName.Split('-');
+        var package = new Package(
+            split[0],
+            split[1],
+            [
+                .. versions.Select(x => new PackageVersion(
+                    split[0],
+                    split[1],
+                    null,
+                    x.version,
+                    x.dependencies
+                )),
+            ]
+        )
+        {
+            Source = self,
+        };
+        self.AddPackage(package);
+        return package;
+    }
+
+    internal static PackageSourceIndex MakeSourceIndex(this TestPackageSource self)
+    {
+        var index = PackageSourceIndex.CreateForTest(self);
+        var lazy = new LazyModList(Guid.NewGuid().ToString(), "test", self.Game, null, default)
+        {
+            TestObject = true,
+            SourceIndex = index,
+            OverrideGamePath = null,
+            IsOverrideGamePathEnabled = false,
+        };
+        _ = lazy.LoadAsync().Result;
+        return index;
+    }
+}
 
 static class MockData
 {
